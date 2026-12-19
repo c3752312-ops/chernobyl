@@ -1,0 +1,1878 @@
+name: Build Chernobyl Unit 4 Android APK
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main, master]
+
+env:
+  GODOT_VERSION: "4.3"
+  GODOT_RELEASE: "stable"
+  ANDROID_COMPILE_SDK: "34"
+  ANDROID_BUILD_TOOLS: "34.0.0"
+
+jobs:
+  build-android:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    steps:
+      - name: Install system dependencies and JDK 17
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq wget unzip openjdk-17-jdk python3
+          echo "JAVA_HOME=/usr/lib/jvm/java-17-openjdk-amd64" >> "$GITHUB_ENV"
+
+      - name: Install Android SDK command-line tools
+        run: |
+          mkdir -p "$HOME/android-sdk/cmdline-tools"
+          wget -q "https://dl.google.com/android/repository/commandlinetools-linux-11076708_latest.zip" -O /tmp/cmdline-tools.zip
+          unzip -q /tmp/cmdline-tools.zip -d /tmp/cmdline-tools-extract
+          mv /tmp/cmdline-tools-extract/cmdline-tools "$HOME/android-sdk/cmdline-tools/latest"
+          rm -rf /tmp/cmdline-tools.zip /tmp/cmdline-tools-extract
+          yes | "$HOME/android-sdk/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
+          "$HOME/android-sdk/cmdline-tools/latest/bin/sdkmanager" \
+            "platform-tools" \
+            "build-tools;${ANDROID_BUILD_TOOLS}" \
+            "platforms;android-${ANDROID_COMPILE_SDK}" > /dev/null
+          echo "ANDROID_HOME=$HOME/android-sdk" >> "$GITHUB_ENV"
+
+      - name: Download Godot and export templates
+        run: |
+          mkdir -p "$HOME/.local/bin" "$HOME/.local/share/godot/export_templates/${GODOT_VERSION}.${GODOT_RELEASE}"
+          wget -q "https://github.com/godotengine/godot/releases/download/${GODOT_VERSION}-${GODOT_RELEASE}/Godot_v${GODOT_VERSION}-${GODOT_RELEASE}_linux.x86_64.zip" -O /tmp/godot.zip
+          unzip -q /tmp/godot.zip -d "$HOME/.local/bin"
+          mv "$HOME/.local/bin/Godot_v${GODOT_VERSION}-${GODOT_RELEASE}_linux.x86_64" "$HOME/.local/bin/godot"
+          chmod +x "$HOME/.local/bin/godot"
+          rm /tmp/godot.zip
+
+          wget -q "https://github.com/godotengine/godot/releases/download/${GODOT_VERSION}-${GODOT_RELEASE}/Godot_v${GODOT_VERSION}-${GODOT_RELEASE}_export_templates.tpz" -O /tmp/templates.tpz
+          unzip -q /tmp/templates.tpz -d /tmp/templates-extract
+          mv /tmp/templates-extract/templates/* "$HOME/.local/share/godot/export_templates/${GODOT_VERSION}.${GODOT_RELEASE}/"
+          rm -rf /tmp/templates.tpz /tmp/templates-extract
+
+      - name: Generate debug keystore and configure Godot editor settings
+        run: |
+          mkdir -p "$HOME/keystore" "$HOME/.config/godot"
+          keytool -keyalg RSA -genkeypair -alias androiddebugkey \
+            -keypass android -keystore "$HOME/keystore/debug.keystore" \
+            -storepass android -dname "CN=Android Debug,O=Android,C=US" \
+            -validity 9999 -keysize 2048
+
+          cat << EOF > "$HOME/.config/godot/editor_settings-${GODOT_VERSION}.tres"
+          [gd_resource type="EditorSettings" format=3]
+
+          [resource]
+          export/android/android_sdk_path = "$HOME/android-sdk"
+          export/android/java_sdk_path = "/usr/lib/jvm/java-17-openjdk-amd64"
+          export/android/debug_keystore = "$HOME/keystore/debug.keystore"
+          export/android/debug_keystore_user = "androiddebugkey"
+          export/android/debug_keystore_pass = "android"
+          EOF
+
+      - name: Generate Godot 4 project files
+        run: |
+          mkdir -p game/scenes game/scripts build
+
+          cat << 'EOF' > game/project.godot
+          config_version=5
+
+          [application]
+          config/name="БЩУ-4: Последняя Смена"
+          run/main_scene="res://scenes/Main.tscn"
+          config/features=PackedStringArray("4.3", "GL Compatibility")
+          config/icon="res://icon.svg"
+
+          [display]
+          window/size/viewport_width=1280
+          window/size/viewport_height=720
+          window/size/mode=3
+          window/handheld/orientation=0
+          window/stretch/mode="canvas_items"
+          window/stretch/aspect="expand"
+
+          [input_devices]
+          pointing/emulate_touch_from_mouse=true
+          pointing/emulate_mouse_from_touch=true
+
+          [rendering]
+          renderer/rendering_method="gl_compatibility"
+          renderer/rendering_method.mobile="gl_compatibility"
+          textures/vram_compression/import_etc2_astc=true
+          anti_aliasing/quality/msaa_3d=0
+          EOF
+
+          cat << 'EOF' > game/icon.svg
+          <svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128"><rect width="128" height="128" rx="20" fill="#1b1f1c"/><circle cx="64" cy="64" r="48" fill="#e8b923"/><circle cx="64" cy="64" r="9" fill="#1b1f1c"/><path d="M64 64 L64 20 A44 44 0 0 1 102 42 Z" fill="#1b1f1c"/><path d="M64 64 L102 86 A44 44 0 0 1 26 86 Z" fill="#1b1f1c" transform="rotate(0 64 64)"/><path d="M64 64 L26 42 A44 44 0 0 1 64 20 Z" fill="#1b1f1c" transform="rotate(0 64 64)"/></svg>
+          EOF
+
+          cat << EOF > game/export_presets.cfg
+          [preset.0]
+
+          name="Android"
+          platform="Android"
+          runnable=true
+          dedicated_server=false
+          custom_features=""
+          export_filter="all_resources"
+          include_filter=""
+          exclude_filter=""
+          export_path="../build/Unit4.apk"
+          encryption_include_filters=""
+          encryption_exclude_filters=""
+          encrypt_pck=false
+          encrypt_directory=false
+          script_export_mode=2
+
+          [preset.0.options]
+
+          custom_template/debug=""
+          custom_template/release=""
+          gradle_build/use_gradle_build=false
+          gradle_build/export_format=0
+          gradle_build/min_sdk=""
+          gradle_build/target_sdk=""
+          architectures/armeabi-v7a=false
+          architectures/arm64-v8a=true
+          architectures/x86=false
+          architectures/x86_64=false
+          package/unique_name="com.chernobyl.bshu4"
+          package/name="БЩУ-4: Последняя Смена"
+          package/signed=true
+          package/app_category=2
+          version/code=1
+          version/name="1.0"
+          screen/immersive_mode=true
+          screen/support_small=true
+          screen/support_normal=true
+          screen/support_large=true
+          screen/support_xlarge=true
+          keystore/debug="$HOME/keystore/debug.keystore"
+          keystore/debug_user="androiddebugkey"
+          keystore/debug_password="android"
+          permissions/vibrate=true
+          permissions/internet=false
+          EOF
+
+          cat << 'EOF' > game/scenes/Main.tscn
+          [gd_scene load_steps=2 format=3]
+
+          [ext_resource type="Script" path="res://scripts/main.gd" id="1_main"]
+
+          [node name="Main" type="Node3D"]
+          script = ExtResource("1_main")
+          EOF
+
+          cat << 'EOF' > game/scripts/reactor_state.gd
+          extends Node
+          class_name ReactorState
+
+          var time_left: float = 1800.0
+          var power_mw: float = 480.0
+          var reactivity: float = -0.15
+          var xenon_poison: float = 0.62
+          var core_temp: float = 390.0
+          var steam_pressure: float = 72.0
+          var water_level: float = 0.72
+          var rods_inserted: float = 0.35
+          var cooling_valve_open: float = 0.45
+          var emergency_pump_on: bool = false
+          var auxiliary_pump_on: bool = true
+          var steam_dump_open: float = 0.15
+          var bio_valve_1: bool = false
+          var bio_valve_2: bool = false
+          var calibration_done: bool = false
+
+          var rad_dose: float = 0.0
+          var dose_rate: float = 0.002
+          var iodine_pills: int = 3
+          var iodine_active_time: float = 0.0
+          var stay_time_rad_zone: float = 0.0
+
+          var fatigue: float = 0.08
+          var stress: float = 0.25
+          var tremor: float = 0.0
+
+          var operator_errors: int = 0
+          var valves_turned: int = 0
+          var events_resolved: int = 0
+          var orders_obeyed: int = 0
+          var orders_argued: int = 0
+          var correct_decisions: int = 0
+          var max_dose_rate: float = 0.0
+          var stability_timer: float = 0.0
+          var alarm_level: int = 1
+
+          var game_over: bool = false
+          var ending_id: String = ""
+          var ending_title: String = ""
+          var ending_desc: String = ""
+
+          var active_event: String = ""
+          var event_timer: float = 0.0
+          var next_event_cooldown: float = 75.0
+          var event_log: Array[String] = []
+
+          var supervisor_call_active: bool = false
+          var supervisor_call_timer: float = 55.0
+          var current_order_id: int = -1
+          var current_order_text: String = ""
+          var current_order_is_wrong: bool = false
+
+          var tasks_done: Dictionary = {
+              "rods": false,
+              "cooling": false,
+              "pumps": false,
+              "steam": false,
+              "valves": false,
+              "calibrate": false
+          }
+
+          const ORDERS: Array = [
+              {"text": "Начальник смены: «Немедленно поднимайте мощность! План есть план, извлеките стержни на 30%!»", "wrong": true, "id": 0},
+              {"text": "Начальник смены: «Падает уровень в барабан-сепараторе! Запустите аварийные насосы сейчас же!»", "wrong": false, "id": 1},
+              {"text": "Начальник смены: «Отключите лишний контур охлаждения, не перегружайте турбину!»", "wrong": true, "id": 2},
+              {"text": "Начальник смены: «Откройте сброс пара в конденсатор, давление уже за красной чертой!»", "wrong": false, "id": 3},
+              {"text": "Начальник смены: «Операторы в панике, бросьте всё и ждите приказа из Москвы!»", "wrong": true, "id": 4},
+              {"text": "Начальник смены: «Проверьте датчики нейтронного потока и откалибруйте пульт БЩУ-4!»", "wrong": false, "id": 5}
+          ]
+
+          func add_log(msg: String) -> void:
+              var mins: int = floori(time_left / 60.0)
+              var secs: int = int(time_left) % 60
+              event_log.push_front("[%02d:%02d] %s" % [mins, secs, msg])
+              if event_log.size() > 6:
+                  event_log.pop_back()
+
+          func update_sim(dt: float, in_rad_zone: float, is_running: bool) -> void:
+              if game_over:
+                  return
+
+              time_left = maxf(0.0, time_left - dt)
+
+              # Усталость и стресс
+              var exertion: float = 0.012 if is_running else 0.0025
+              fatigue = clampf(fatigue + exertion * dt, 0.0, 1.0)
+              var danger_stress: float = clampf((core_temp - 320.0) / 500.0 + (steam_pressure - 70.0) / 70.0, 0.0, 1.0)
+              if active_event != "":
+                  danger_stress += 0.25
+              if rad_dose > 2.5:
+                  danger_stress += 0.2
+              var stress_push: float = 0.015 if is_running else -0.004
+              stress = clampf(lerpf(stress, danger_stress, dt * 0.25) + stress_push * dt, 0.0, 1.0)
+              tremor = clampf(stress * 0.65 + fatigue * 0.45 - 0.15, 0.0, 1.0)
+
+              # Радиация и йод
+              if iodine_active_time > 0.0:
+                  iodine_active_time = maxf(0.0, iodine_active_time - dt)
+              var shield: float = 0.42 if iodine_active_time > 0.0 else 1.0
+              dose_rate = (0.001 + in_rad_zone * 0.115) * (1.0 + maxf(0.0, (core_temp - 420.0) / 350.0))
+              if active_event == "roof_fire":
+                  dose_rate += 0.012
+              if dose_rate > max_dose_rate:
+                  max_dose_rate = dose_rate
+              rad_dose += dose_rate * shield * dt
+              if in_rad_zone > 0.25:
+                  stay_time_rad_zone += dt
+              else:
+                  stay_time_rad_zone = maxf(0.0, stay_time_rad_zone - dt * 0.4)
+
+              # Ксенон и реактивность
+              var xenon_growth: float = 0.0035 if power_mw < 450.0 else -0.0022
+              xenon_poison = clampf(xenon_poison + xenon_growth * dt, 0.05, 1.0)
+
+              var rod_effect: float = -rods_inserted * 1.15
+              var water_effect: float = (0.65 - water_level) * 0.85
+              var temp_effect: float = (core_temp - 310.0) * 0.0012
+              var calib_bonus: float = -0.08 if calibration_done else 0.0
+              var drift: float = (1.0 - time_left / 1800.0) * 0.35
+              reactivity = clampf(0.48 + rod_effect - xenon_poison * 0.42 + water_effect + temp_effect + calib_bonus + drift, -0.9, 1.6)
+
+              # Мощность
+              power_mw = clampf(power_mw + reactivity * 28.0 * dt, 30.0, 3800.0)
+              if power_mw > 900.0 and rods_inserted < 0.55:
+                  core_temp += (power_mw - 650.0) * 0.025 * dt
+
+              # Охлаждение и вода
+              var pump_flow: float = 0.0
+              if auxiliary_pump_on and active_event != "pump_fail":
+                  pump_flow += 0.028
+              if emergency_pump_on:
+                  pump_flow += 0.052
+              if bio_valve_1:
+                  pump_flow += 0.018
+              if bio_valve_2:
+                  pump_flow += 0.018
+              var effective_cooling: float = pump_flow * (0.4 + cooling_valve_open * 0.9)
+              var boil_off: float = (core_temp / 950.0) * 0.052 + (power_mw / 3200.0) * 0.045
+              water_level = clampf(water_level + (effective_cooling - boil_off) * dt, 0.0, 1.0)
+
+              # Температура
+              var dry_heat: float = 0.0 if water_level > 0.35 else (0.35 - water_level) * 28.0
+              var heat_in: float = (power_mw / 160.0) * 1.35 + dry_heat
+              var heat_out: float = effective_cooling * 110.0 + steam_dump_open * 4.2
+              if active_event == "cable_break":
+                  heat_out *= 0.68
+              core_temp = clampf(core_temp + (heat_in - heat_out) * dt, 180.0, 1300.0)
+
+              # Давление пара
+              var steam_gen: float = (core_temp - 200.0) * 0.012 + (power_mw / 1200.0) * 1.15
+              var steam_rel: float = steam_dump_open * 4.8 + (0.75 if cooling_valve_open > 0.7 else 0.0)
+              steam_pressure = clampf(steam_pressure + (steam_gen - steam_rel) * dt, 25.0, 180.0)
+
+              # Проверка задач
+              if rods_inserted >= 0.72:
+                  tasks_done["rods"] = true
+              if cooling_valve_open >= 0.75:
+                  tasks_done["cooling"] = true
+              if emergency_pump_on:
+                  tasks_done["pumps"] = true
+              if steam_dump_open >= 0.65 and steam_pressure < 82.0:
+                  tasks_done["steam"] = true
+              if bio_valve_1 and bio_valve_2:
+                  tasks_done["valves"] = true
+              if calibration_done:
+                  tasks_done["calibrate"] = true
+
+              # Уровень тревоги
+              if core_temp > 680.0 or steam_pressure > 115.0 or water_level < 0.22:
+                  alarm_level = 3
+              elif core_temp > 460.0 or steam_pressure > 88.0 or water_level < 0.42:
+                  alarm_level = 2
+              else:
+                  alarm_level = 1
+
+              # Случайные события
+              if active_event == "":
+                  next_event_cooldown -= dt
+                  if next_event_cooldown <= 0.0:
+                      var pool: Array[String] = ["pump_fail", "roof_fire", "cable_break"]
+                      active_event = pool[randi() % pool.size()]
+                      event_timer = 110.0
+                      next_event_cooldown = randf_range(95.0, 150.0)
+                      match active_event:
+                          "pump_fail":
+                              add_log("АВАРИЯ: Отказ основного насоса в насосной!")
+                          "roof_fire":
+                              add_log("АВАРИЯ: Пожар на крыше машзала! Растёт фон!")
+                          "cable_break":
+                              add_log("АВАРИЯ: Обрыв кабеля питания контура охлаждения!")
+              else:
+                  event_timer -= dt
+                  if event_timer <= 0.0:
+                      operator_errors += 1
+                      core_temp += 45.0
+                      steam_pressure += 14.0
+                      add_log("Событие не устранено вовремя! Параметры ухудшились.")
+                      active_event = ""
+
+              # Звонки начальника смены
+              if not supervisor_call_active:
+                  supervisor_call_timer -= dt
+                  if supervisor_call_timer <= 0.0:
+                      var o: Dictionary = ORDERS[randi() % ORDERS.size()]
+                      current_order_id = o["id"]
+                      current_order_text = o["text"]
+                      current_order_is_wrong = o["wrong"]
+                      supervisor_call_active = true
+                      supervisor_call_timer = randf_range(65.0, 95.0)
+                      add_log("Входящий звонок: начальник смены на линии.")
+
+              # Проверка стабильности
+              var is_stable: bool = core_temp < 375.0 and steam_pressure < 78.0 and water_level > 0.52 and power_mw < 520.0
+              var all_tasks: bool = completed_task_count() >= 5
+              if is_stable and all_tasks:
+                  stability_timer += dt
+              else:
+                  stability_timer = maxf(0.0, stability_timer - dt * 0.5)
+
+              # Концовки
+              if core_temp >= 1050.0 or steam_pressure >= 158.0 or (water_level <= 0.02 and core_temp > 750.0):
+                  trigger_ending("explosion")
+              elif rad_dose >= 6.5:
+                  if is_stable or all_tasks:
+                      trigger_ending("sacrifice")
+                  else:
+                      trigger_ending("explosion")
+              elif stability_timer >= 20.0 and completed_task_count() == 6:
+                  if rad_dose >= 3.8:
+                      trigger_ending("sacrifice")
+                  else:
+                      trigger_ending("victory")
+              elif time_left <= 0.0:
+                  if core_temp < 520.0 and steam_pressure < 98.0:
+                      if rad_dose >= 4.0:
+                          trigger_ending("sacrifice")
+                      else:
+                          trigger_ending("partial")
+                  else:
+                      trigger_ending("explosion")
+
+          func completed_task_count() -> int:
+              var c: int = 0
+              for k in tasks_done.keys():
+                  if tasks_done[k]:
+                      c += 1
+              return c
+
+          func use_iodine() -> bool:
+              if iodine_pills <= 0:
+                  return false
+              iodine_pills -= 1
+              iodine_active_time = 120.0
+              add_log("Принят препарат стабильного йода. Защита 2 мин.")
+              return true
+
+          func resolve_order(obey: bool) -> String:
+              supervisor_call_active = false
+              if obey:
+                  orders_obeyed += 1
+              else:
+                  orders_argued += 1
+
+              var was_right: bool = (obey and not current_order_is_wrong) or (not obey and current_order_is_wrong)
+              if was_right:
+                  correct_decisions += 1
+                  stress = maxf(0.0, stress - 0.12)
+                  add_log("Верное решение по приказу начальника смены.")
+                  return "Верное решение. Оперативная обстановка улучшена."
+              else:
+                  operator_errors += 1
+                  stress = minf(1.0, stress + 0.18)
+                  if current_order_id == 0 and obey:
+                      rods_inserted = maxf(0.0, rods_inserted - 0.28)
+                      power_mw += 350.0
+                      core_temp += 65.0
+                  elif current_order_id == 2 and obey:
+                      cooling_valve_open = maxf(0.1, cooling_valve_open - 0.3)
+                      core_temp += 55.0
+                  elif current_order_id == 1 and not obey:
+                      water_level = maxf(0.05, water_level - 0.16)
+                  elif current_order_id == 3 and not obey:
+                      steam_pressure += 22.0
+                  add_log("Ошибка! Решение ускорило развитие аварии.")
+                  return "Ошибка оператора! Реактор теряет устойчивость."
+
+          func trigger_ending(id: String) -> void:
+              game_over = true
+              ending_id = id
+              match id:
+                  "victory":
+                      ending_title = "ПОЛНАЯ СТАБИЛИЗАЦИЯ"
+                      ending_desc = "Вы удержали 4-й энергоблок в контролируемых параметрах. Стержни СУЗ введены, давление сброшено, охлаждение восстановлено. Тысячи жизней спасены."
+                  "partial":
+                      ending_title = "ЧАСТИЧНАЯ ЛОКАЛИЗАЦИЯ"
+                      ending_desc = "Реактор не взорвался, но получил тяжёлые повреждения активной зоны. Потребуется масштабная эвакуация и многолетняя работа по консервации объекта."
+                  "sacrifice":
+                      ending_title = "ГЕРОИЧЕСКАЯ ЖЕРТВА"
+                      ending_desc = "Вы получили смертельную дозу излучения в радиоактивных залах, но успели вручную стабилизировать реактор. Ваше имя навсегда вписано в память о ликвидаторах."
+                  "explosion":
+                      ending_title = "ВЗРЫВ РЕАКТОРА"
+                      ending_desc = "Пароциркониевая реакция и скачок мощности разрушили верхнюю биологическую защиту 4-го энергоблока. Начался пожар и глобальный выброс радионуклидов."
+          EOF
+
+          cat << 'EOF' > game/scripts/audio_synth.gd
+          extends Node
+          class_name AudioSynth
+
+          var player: AudioStreamPlayer
+          var playback: AudioStreamGeneratorPlayback
+          var sample_rate: float = 22050.0
+          var phase_hum: float = 0.0
+          var phase_siren: float = 0.0
+          var siren_t: float = 0.0
+          var geiger_accum: float = 0.0
+          var geiger_env: float = 0.0
+          var click_env: float = 0.0
+          var click_freq: float = 820.0
+          var ring_timer: float = 0.0
+          var valve_env: float = 0.0
+          var steam_level: float = 0.05
+          var alarm_level: int = 1
+          var dose_rate: float = 0.002
+          var phone_ringing: bool = false
+          var boom_env: float = 0.0
+
+          func _ready() -> void:
+              player = AudioStreamPlayer.new()
+              var gen := AudioStreamGenerator.new()
+              gen.mix_rate = sample_rate
+              gen.buffer_length = 0.15
+              player.stream = gen
+              player.volume_db = -8.0
+              add_child(player)
+              player.play()
+              playback = player.get_stream_playback() as AudioStreamGeneratorPlayback
+
+          func play_click(freq: float = 900.0) -> void:
+              click_freq = freq
+              click_env = 1.0
+
+          func play_valve() -> void:
+              valve_env = 1.0
+
+          func play_explosion() -> void:
+              boom_env = 1.0
+
+          func _process(dt: float) -> void:
+              if playback == null:
+                  return
+              siren_t += dt
+              if phone_ringing:
+                  ring_timer += dt
+              else:
+                  ring_timer = 0.0
+
+              var frames: int = playback.get_frames_available()
+              var inv_sr: float = 1.0 / sample_rate
+              for i in range(frames):
+                  # Гул турбин
+                  phase_hum = fmod(phase_hum + 50.0 * inv_sr, 1.0)
+                  var hum: float = sin(phase_hum * TAU) * 0.08 + sin(phase_hum * 2.0 * TAU) * 0.035
+
+                  # Сирена
+                  var siren: float = 0.0
+                  if alarm_level >= 2:
+                      var spd: float = 2.6 if alarm_level == 2 else 5.2
+                      var md: float = 0.5 + 0.5 * sin(siren_t * spd)
+                      var top_f: float = 860.0 if alarm_level == 3 else 680.0
+                      var freq: float = lerpf(460.0, top_f, md)
+                      phase_siren = fmod(phase_siren + freq * inv_sr, 1.0)
+                      var amp: float = 0.09 if alarm_level == 2 else 0.16
+                      siren = sin(phase_siren * TAU) * amp
+
+                  # Счётчик Гейгера
+                  geiger_accum += clampf(dose_rate * 220.0, 0.4, 48.0) * inv_sr
+                  if geiger_accum >= 1.0 and randf() < 0.12:
+                      geiger_accum = 0.0
+                      geiger_env = 1.0
+                  var geiger: float = 0.0
+                  if geiger_env > 0.001:
+                      geiger = (randf() * 2.0 - 1.0) * geiger_env * 0.35
+                      geiger_env *= 0.88
+
+                  # Щелчок реле
+                  var click: float = 0.0
+                  if click_env > 0.001:
+                      click = sin(siren_t * click_freq * TAU) * click_env * 0.22
+                      click_env *= 0.96
+
+                  # Скрип вентиля
+                  var valve: float = 0.0
+                  if valve_env > 0.001:
+                      valve = sin(siren_t * (140.0 + sin(siren_t * 19.0) * 35.0) * TAU) * valve_env * 0.18
+                      valve_env *= 0.996
+
+                  # Шипение пара
+                  var hiss: float = (randf() * 2.0 - 1.0) * steam_level * 0.06
+
+                  # Телефон
+                  var phone: float = 0.0
+                  if phone_ringing and fmod(ring_timer, 2.2) < 0.85:
+                      phone = (sin(siren_t * 425.0 * TAU) + sin(siren_t * 475.0 * TAU)) * 0.11
+
+                  # Взрыв
+                  var boom: float = 0.0
+                  if boom_env > 0.001:
+                      boom = (randf() * 2.0 - 1.0) * boom_env * 0.45
+                      boom_env *= 0.9994
+
+                  var sample: float = clampf(hum + siren + geiger + click + valve + hiss + phone + boom, -0.95, 0.95)
+                  playback.push_frame(Vector2(sample, sample))
+          EOF
+
+          cat << 'EOF' > game/scripts/human_builder.gd
+          extends RefCounted
+          class_name HumanBuilder
+
+          static func _make_mat(color: Color, rough: float = 0.72, metal: float = 0.05) -> StandardMaterial3D:
+              var m := StandardMaterial3D.new()
+              m.albedo_color = color
+              m.roughness = rough
+              m.metallic = metal
+              return m
+
+          static func _add_capsule(parent: Node3D, nm: String, radius: float, height: float, pos: Vector3, mat: StandardMaterial3D, rot: Vector3 = Vector3.ZERO) -> MeshInstance3D:
+              var mi := MeshInstance3D.new()
+              mi.name = nm
+              var cap := CapsuleMesh.new()
+              cap.radius = radius
+              cap.height = maxf(height, radius * 2.0 + 0.001)
+              cap.radial_segments = 8
+              cap.rings = 3
+              mi.mesh = cap
+              mi.material_override = mat
+              mi.position = pos
+              mi.rotation_degrees = rot
+              parent.add_child(mi)
+              return mi
+
+          static func _add_sphere(parent: Node3D, nm: String, radius: float, pos: Vector3, mat: StandardMaterial3D, scale_v: Vector3 = Vector3.ONE) -> MeshInstance3D:
+              var mi := MeshInstance3D.new()
+              mi.name = nm
+              var sp := SphereMesh.new()
+              sp.radius = radius
+              sp.height = radius * 2.0
+              sp.radial_segments = 10
+              sp.rings = 6
+              mi.mesh = sp
+              mi.material_override = mat
+              mi.position = pos
+              mi.scale = scale_v
+              parent.add_child(mi)
+              return mi
+
+          static func create_character(role: String, height_scale: float = 1.0, build_scale: float = 1.0, skin_tone: Color = Color(0.90, 0.74, 0.62)) -> Dictionary:
+              var root := Node3D.new()
+              root.name = "NPC_" + role
+              root.scale = Vector3(build_scale, height_scale, build_scale)
+
+              var skin_mat := _make_mat(skin_tone, 0.62)
+              var eye_white := _make_mat(Color(0.96, 0.96, 0.95), 0.2)
+              var pupil_mat := _make_mat(Color(0.12, 0.14, 0.18), 0.15)
+              var hair_mat := _make_mat(Color(0.18, 0.13, 0.10), 0.85)
+              var lip_mat := _make_mat(skin_tone.darkened(0.28), 0.55)
+              var shoe_mat := _make_mat(Color(0.11, 0.11, 0.12), 0.6)
+
+              var suit_color := Color(0.92, 0.93, 0.90)
+              var pants_color := Color(0.86, 0.87, 0.84)
+              var has_cap: bool = true
+              var has_helmet: bool = false
+              var has_respirator: bool = false
+              var is_chief: bool = false
+
+              if role == "hazmat":
+                  suit_color = Color(0.76, 0.72, 0.45)
+                  pants_color = Color(0.68, 0.64, 0.39)
+                  has_cap = false
+                  has_helmet = true
+                  has_respirator = true
+              elif role == "chief":
+                  suit_color = Color(0.18, 0.21, 0.27)
+                  pants_color = Color(0.15, 0.18, 0.23)
+                  has_cap = false
+                  is_chief = true
+              elif role == "engineer":
+                  suit_color = Color(0.88, 0.89, 0.86)
+                  pants_color = Color(0.22, 0.28, 0.38)
+                  has_cap = true
+                  has_respirator = true
+
+              var suit_mat := _make_mat(suit_color, 0.82)
+              var pants_mat := _make_mat(pants_color, 0.84)
+
+              # Таз
+              var pelvis := Node3D.new()
+              pelvis.name = "Pelvis"
+              pelvis.position = Vector3(0, 0.94, 0)
+              root.add_child(pelvis)
+              _add_sphere(pelvis, "PelvisMesh", 0.155, Vector3.ZERO, pants_mat, Vector3(1.18, 0.82, 0.9))
+
+              # Торс
+              var spine := Node3D.new()
+              spine.name = "Spine"
+              spine.position = Vector3(0, 0.08, 0)
+              pelvis.add_child(spine)
+              _add_capsule(spine, "Torso", 0.165, 0.48, Vector3(0, 0.24, 0), suit_mat)
+              _add_sphere(spine, "Chest", 0.16, Vector3(0, 0.34, 0.025), suit_mat, Vector3(1.18, 0.92, 0.84))
+
+              if is_chief:
+                  var shirt_mat := _make_mat(Color(0.95, 0.95, 0.96), 0.7)
+                  var tie_mat := _make_mat(Color(0.62, 0.11, 0.14), 0.5)
+                  _add_capsule(spine, "ShirtV", 0.055, 0.16, Vector3(0, 0.40, 0.14), shirt_mat)
+                  _add_capsule(spine, "Tie", 0.022, 0.26, Vector3(0, 0.29, 0.158), tie_mat)
+
+              # Шея
+              var neck := Node3D.new()
+              neck.name = "Neck"
+              neck.position = Vector3(0, 0.50, 0)
+              spine.add_child(neck)
+              _add_capsule(neck, "NeckMesh", 0.058, 0.13, Vector3(0, 0.05, 0), skin_mat)
+
+              # Голова с лицом
+              var head := Node3D.new()
+              head.name = "Head"
+              head.position = Vector3(0, 0.11, 0)
+              neck.add_child(head)
+              _add_sphere(head, "Skull", 0.112, Vector3(0, 0.10, 0), skin_mat, Vector3(0.92, 1.12, 0.98))
+
+              _add_sphere(head, "EarL", 0.024, Vector3(-0.105, 0.10, -0.005), skin_mat, Vector3(0.55, 1.15, 0.85))
+              _add_sphere(head, "EarR", 0.024, Vector3(0.105, 0.10, -0.005), skin_mat, Vector3(0.55, 1.15, 0.85))
+
+              for side_i in [-1, 1]:
+                  var sd: float = float(side_i)
+                  _add_sphere(head, "Eye" + str(side_i), 0.017, Vector3(0.038 * sd, 0.118, 0.092), eye_white)
+                  _add_sphere(head, "Pupil" + str(side_i), 0.009, Vector3(0.038 * sd, 0.118, 0.106), pupil_mat)
+                  _add_capsule(head, "Brow" + str(side_i), 0.006, 0.038, Vector3(0.038 * sd, 0.145, 0.096), hair_mat, Vector3(0, 0, 90))
+
+              _add_capsule(head, "Nose", 0.012, 0.044, Vector3(0, 0.092, 0.112), skin_mat, Vector3(18, 0, 0))
+              _add_capsule(head, "Mouth", 0.007, 0.042, Vector3(0, 0.048, 0.098), lip_mat, Vector3(0, 0, 90))
+
+              if has_cap:
+                  var cap_mat := _make_mat(Color(0.95, 0.96, 0.94), 0.85)
+                  _add_sphere(head, "OperatorCap", 0.118, Vector3(0, 0.16, -0.01), cap_mat, Vector3(1.0, 0.65, 1.02))
+              elif has_helmet:
+                  var helm_mat := _make_mat(Color(0.92, 0.72, 0.14), 0.45)
+                  _add_sphere(head, "Hardhat", 0.128, Vector3(0, 0.155, 0.0), helm_mat, Vector3(1.02, 0.78, 1.08))
+              else:
+                  _add_sphere(head, "Hair", 0.116, Vector3(0, 0.145, -0.015), hair_mat, Vector3(0.96, 0.82, 1.02))
+
+              if has_respirator:
+                  var resp_mat := _make_mat(Color(0.84, 0.86, 0.88), 0.7)
+                  var strap_mat := _make_mat(Color(0.22, 0.24, 0.28), 0.8)
+                  _add_sphere(head, "Respirator", 0.056, Vector3(0, 0.055, 0.088), resp_mat, Vector3(1.15, 0.88, 0.9))
+                  _add_capsule(head, "RespFilter", 0.022, 0.045, Vector3(0, 0.048, 0.132), strap_mat, Vector3(90, 0, 0))
+
+              # Руки с кистями и пальцами
+              var arm_l := Node3D.new()
+              var arm_r := Node3D.new()
+              var forearm_l := Node3D.new()
+              var forearm_r := Node3D.new()
+
+              var arm_cfgs: Array = [
+                  {"side": -1, "arm": arm_l, "fore": forearm_l},
+                  {"side": 1, "arm": arm_r, "fore": forearm_r}
+              ]
+              for cfg in arm_cfgs:
+                  var s: int = cfg["side"]
+                  var sf: float = float(s)
+                  var arm: Node3D = cfg["arm"]
+                  var fore: Node3D = cfg["fore"]
+                  arm.position = Vector3(0.215 * sf, 0.42, 0)
+                  spine.add_child(arm)
+                  _add_sphere(arm, "Shoulder" + str(s), 0.068, Vector3.ZERO, suit_mat)
+                  _add_capsule(arm, "UpperArm" + str(s), 0.052, 0.28, Vector3(0, -0.14, 0), suit_mat)
+
+                  fore.position = Vector3(0, -0.28, 0)
+                  arm.add_child(fore)
+                  _add_capsule(fore, "Forearm" + str(s), 0.044, 0.25, Vector3(0, -0.125, 0), suit_mat)
+
+                  var hand := Node3D.new()
+                  hand.position = Vector3(0, -0.255, 0)
+                  fore.add_child(hand)
+                  var hand_mat: StandardMaterial3D = skin_mat
+                  if role == "hazmat":
+                      hand_mat = _make_mat(Color(0.88, 0.86, 0.72), 0.7)
+                  _add_sphere(hand, "Palm" + str(s), 0.036, Vector3(0, -0.02, 0), hand_mat, Vector3(0.88, 1.15, 0.55))
+                  for fi in range(5):
+                      var fx: float = (fi - 2.0) * 0.014
+                      var flen: float = 0.052 if fi == 2 else (0.040 if fi == 0 else 0.046)
+                      var frot := Vector3.ZERO
+                      var fz: float = 0.0
+                      if fi == 0:
+                          frot = Vector3(0, 0, -28.0 * sf)
+                          fz = 0.004
+                      _add_capsule(hand, "Finger%d_%d" % [s, fi], 0.0068, flen, Vector3(fx, -0.062, fz), hand_mat, frot)
+
+              # Ноги и ступни
+              var leg_l := Node3D.new()
+              var leg_r := Node3D.new()
+              var shin_l := Node3D.new()
+              var shin_r := Node3D.new()
+              var leg_cfgs: Array = [
+                  {"side": -1, "leg": leg_l, "shin": shin_l},
+                  {"side": 1, "leg": leg_r, "shin": shin_r}
+              ]
+              for cfg in leg_cfgs:
+                  var s2: int = cfg["side"]
+                  var sf2: float = float(s2)
+                  var leg: Node3D = cfg["leg"]
+                  var shin: Node3D = cfg["shin"]
+                  leg.position = Vector3(0.105 * sf2, -0.04, 0)
+                  pelvis.add_child(leg)
+                  _add_capsule(leg, "Thigh" + str(s2), 0.078, 0.42, Vector3(0, -0.21, 0), pants_mat)
+
+                  shin.position = Vector3(0, -0.43, 0)
+                  leg.add_child(shin)
+                  _add_capsule(shin, "Calf" + str(s2), 0.058, 0.42, Vector3(0, -0.21, 0), pants_mat)
+                  _add_capsule(shin, "Foot" + str(s2), 0.052, 0.19, Vector3(0, -0.43, 0.065), shoe_mat, Vector3(90, 0, 0))
+
+              return {
+                  "root": root,
+                  "pelvis": pelvis,
+                  "spine": spine,
+                  "head": head,
+                  "arm_l": arm_l,
+                  "arm_r": arm_r,
+                  "forearm_l": forearm_l,
+                  "forearm_r": forearm_r,
+                  "leg_l": leg_l,
+                  "leg_r": leg_r,
+                  "shin_l": shin_l,
+                  "shin_r": shin_r
+              }
+
+          static func animate_character(rig: Dictionary, anim_state: String, t: float) -> void:
+              var pelvis: Node3D = rig["pelvis"]
+              var spine: Node3D = rig["spine"]
+              var head: Node3D = rig["head"]
+              var arm_l: Node3D = rig["arm_l"]
+              var arm_r: Node3D = rig["arm_r"]
+              var fore_l: Node3D = rig["forearm_l"]
+              var fore_r: Node3D = rig["forearm_r"]
+              var leg_l: Node3D = rig["leg_l"]
+              var leg_r: Node3D = rig["leg_r"]
+              var shin_l: Node3D = rig["shin_l"]
+              var shin_r: Node3D = rig["shin_r"]
+
+              var breath: float = sin(t * 2.2) * 0.025
+              spine.rotation = Vector3(breath, 0, 0)
+              pelvis.position.y = 0.94
+              pelvis.rotation = Vector3.ZERO
+              head.rotation = Vector3(sin(t * 1.1) * 0.04, sin(t * 0.7) * 0.08, 0)
+
+              match anim_state:
+                  "walk":
+                      var s: float = sin(t * 5.8)
+                      var c: float = cos(t * 5.8)
+                      pelvis.position.y = 0.94 + absf(c) * 0.025
+                      leg_l.rotation.x = s * 0.45
+                      leg_r.rotation.x = -s * 0.45
+                      shin_l.rotation.x = maxf(0.0, -c * 0.45)
+                      shin_r.rotation.x = maxf(0.0, c * 0.45)
+                      arm_l.rotation.x = -s * 0.35
+                      arm_r.rotation.x = s * 0.35
+                      fore_l.rotation.x = -0.22
+                      fore_r.rotation.x = -0.22
+                  "run":
+                      var s: float = sin(t * 10.5)
+                      var c: float = cos(t * 10.5)
+                      pelvis.position.y = 0.94 + absf(c) * 0.06
+                      spine.rotation.x = 0.22
+                      leg_l.rotation.x = s * 0.85
+                      leg_r.rotation.x = -s * 0.85
+                      shin_l.rotation.x = maxf(0.0, -c * 0.9)
+                      shin_r.rotation.x = maxf(0.0, c * 0.9)
+                      arm_l.rotation.x = -s * 0.72
+                      arm_r.rotation.x = s * 0.72
+                      fore_l.rotation.x = -0.95
+                      fore_r.rotation.x = -0.95
+                  "talk":
+                      leg_l.rotation.x = 0.0
+                      leg_r.rotation.x = 0.0
+                      shin_l.rotation.x = 0.0
+                      shin_r.rotation.x = 0.0
+                      arm_r.rotation = Vector3(-0.75 + sin(t * 4.5) * 0.28, 0.2, 0.15)
+                      fore_r.rotation.x = -0.65 + cos(t * 5.2) * 0.25
+                      arm_l.rotation = Vector3(-0.35 + cos(t * 3.1) * 0.18, -0.15, -0.1)
+                      fore_l.rotation.x = -0.45
+                      head.rotation.y = sin(t * 2.5) * 0.16
+                  "panic":
+                      pelvis.position.y = 0.92 + sin(t * 14.0) * 0.02
+                      spine.rotation.x = 0.15 + sin(t * 9.0) * 0.08
+                      arm_l.rotation = Vector3(-2.1 + sin(t * 11.0) * 0.28, 0, -0.25)
+                      arm_r.rotation = Vector3(-2.1 + cos(t * 11.0) * 0.28, 0, 0.25)
+                      fore_l.rotation.x = -0.8
+                      fore_r.rotation.x = -0.8
+                      head.rotation.y = sin(t * 7.5) * 0.35
+                      leg_l.rotation.x = sin(t * 8.0) * 0.15
+                      leg_r.rotation.x = -sin(t * 8.0) * 0.15
+                  "fall":
+                      pelvis.position.y = 0.22
+                      pelvis.rotation.x = -1.42
+                      spine.rotation.x = 0.18
+                      arm_l.rotation = Vector3(-0.5, 0, -0.85)
+                      arm_r.rotation = Vector3(-0.3, 0, 0.92)
+                      leg_l.rotation.x = 0.2
+                      leg_r.rotation.x = -0.12
+                  _:
+                      leg_l.rotation.x = 0.0
+                      leg_r.rotation.x = 0.0
+                      shin_l.rotation.x = 0.0
+                      shin_r.rotation.x = 0.0
+                      arm_l.rotation = Vector3(0.05, 0, -0.06)
+                      arm_r.rotation = Vector3(0.05, 0, 0.06)
+                      fore_l.rotation.x = -0.18
+                      fore_r.rotation.x = -0.18
+
+          static func create_fp_hands() -> Dictionary:
+              var holder := Node3D.new()
+              holder.name = "FirstPersonHands"
+              var sleeve_mat := _make_mat(Color(0.92, 0.93, 0.90), 0.78)
+              var skin_mat := _make_mat(Color(0.90, 0.74, 0.62), 0.62)
+              var left := Node3D.new()
+              var right := Node3D.new()
+              left.position = Vector3(-0.28, -0.26, -0.45)
+              right.position = Vector3(0.28, -0.26, -0.45)
+              holder.add_child(left)
+              holder.add_child(right)
+
+              var hand_cfgs: Array = [{"node": left, "s": -1}, {"node": right, "s": 1}]
+              for cfg in hand_cfgs:
+                  var n: Node3D = cfg["node"]
+                  var s: int = cfg["s"]
+                  var sf: float = float(s)
+                  _add_capsule(n, "Sleeve", 0.048, 0.34, Vector3(0, 0, 0.14), sleeve_mat, Vector3(82, -8.0 * sf, 0))
+                  _add_sphere(n, "Wrist", 0.041, Vector3(0, 0.015, -0.02), skin_mat)
+                  _add_sphere(n, "Palm", 0.046, Vector3(0, 0.022, -0.075), skin_mat, Vector3(1.0, 0.45, 1.15))
+                  for fi in range(5):
+                      var fx: float = (fi - 2.0) * 0.018
+                      var flen: float = 0.068 if fi == 2 else (0.052 if fi == 0 else 0.060)
+                      var fx_off: float = fx
+                      var fz_rot: float = 0.0
+                      if fi == 0:
+                          fx_off = -0.042 * sf
+                          fz_rot = 18.0 * sf
+                      _add_capsule(n, "FPFinger" + str(fi), 0.0085, flen, Vector3(fx_off, 0.022, -0.135), skin_mat, Vector3(88, 0, fz_rot))
+
+              return {"root": holder, "left": left, "right": right}
+          EOF
+
+          cat << 'EOF' > game/scripts/world_builder.gd
+          extends RefCounted
+          class_name WorldBuilder
+
+          static func _mat(col: Color, rough: float = 0.78, metal: float = 0.1, emit: Color = Color.BLACK, emit_e: float = 0.0) -> StandardMaterial3D:
+              var m := StandardMaterial3D.new()
+              m.albedo_color = col
+              m.roughness = rough
+              m.metallic = metal
+              if emit_e > 0.0:
+                  m.emission_enabled = true
+                  m.emission = emit
+                  m.emission_energy_multiplier = emit_e
+              return m
+
+          static func _box(parent: Node3D, nm: String, size: Vector3, pos: Vector3, mat: StandardMaterial3D, solid: bool = true) -> Node3D:
+              var root: Node3D
+              if solid:
+                  var sb := StaticBody3D.new()
+                  sb.name = nm
+                  var cs := CollisionShape3D.new()
+                  var bs := BoxShape3D.new()
+                  bs.size = size
+                  cs.shape = bs
+                  sb.add_child(cs)
+                  root = sb
+              else:
+                  root = Node3D.new()
+                  root.name = nm
+              var mi := MeshInstance3D.new()
+              mi.name = "Mesh"
+              var bm := BoxMesh.new()
+              bm.size = size
+              mi.mesh = bm
+              mi.material_override = mat
+              root.add_child(mi)
+              root.position = pos
+              parent.add_child(root)
+              return root
+
+          static func _cyl(parent: Node3D, nm: String, r: float, h: float, pos: Vector3, mat: StandardMaterial3D, rot: Vector3 = Vector3.ZERO) -> MeshInstance3D:
+              var mi := MeshInstance3D.new()
+              mi.name = nm
+              var cm := CylinderMesh.new()
+              cm.top_radius = r
+              cm.bottom_radius = r
+              cm.height = h
+              cm.radial_segments = 12
+              mi.mesh = cm
+              mi.material_override = mat
+              mi.position = pos
+              mi.rotation_degrees = rot
+              parent.add_child(mi)
+              return mi
+
+          static func build_facility(parent: Node3D) -> Dictionary:
+              var data: Dictionary = {
+                  "interactables": [],
+                  "blink_lamps": [],
+                  "flicker_lights": [],
+                  "steam_emitters": [],
+                  "needles": [],
+                  "rad_zones": []
+              }
+
+              var floor_tile := _mat(Color(0.28, 0.31, 0.29), 0.72)
+              var wall_mat := _mat(Color(0.45, 0.49, 0.46), 0.85)
+              var wall_dark := _mat(Color(0.26, 0.29, 0.27), 0.88)
+              var desk_mat := _mat(Color(0.22, 0.28, 0.24), 0.55, 0.2)
+              var steel_mat := _mat(Color(0.42, 0.45, 0.48), 0.42, 0.65)
+              var red_mat := _mat(Color(0.76, 0.14, 0.12), 0.45, 0.25)
+              var yellow_mat := _mat(Color(0.86, 0.68, 0.12), 0.5, 0.2)
+              var green_mat := _mat(Color(0.14, 0.68, 0.26), 0.45, 0.2)
+              var concrete_mat := _mat(Color(0.36, 0.37, 0.35), 0.92)
+              var turbine_mat := _mat(Color(0.18, 0.34, 0.46), 0.42, 0.55)
+
+              # Окружение
+              var env := WorldEnvironment.new()
+              var e := Environment.new()
+              e.background_mode = Environment.BG_COLOR
+              e.background_color = Color(0.05, 0.06, 0.07)
+              e.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
+              e.ambient_light_color = Color(0.42, 0.46, 0.44)
+              e.ambient_light_energy = 0.75
+              env.environment = e
+              parent.add_child(env)
+
+              var dir := DirectionalLight3D.new()
+              dir.rotation_degrees = Vector3(-55, -25, 0)
+              dir.light_energy = 0.6
+              dir.light_color = Color(0.85, 0.92, 0.88)
+              parent.add_child(dir)
+
+              # === 1. БЩУ-4 ===
+              _box(parent, "BSHU_Floor", Vector3(16, 0.2, 12), Vector3(0, -0.1, 0), floor_tile)
+              _box(parent, "BSHU_Ceil", Vector3(16, 0.2, 12), Vector3(0, 4.2, 0), wall_dark, false)
+              _box(parent, "BSHU_Wall_S", Vector3(16, 4.2, 0.3), Vector3(0, 2.1, 6), wall_mat)
+              _box(parent, "BSHU_Wall_NL", Vector3(6.2, 4.2, 0.3), Vector3(-4.9, 2.1, -6), wall_mat)
+              _box(parent, "BSHU_Wall_NR", Vector3(6.2, 4.2, 0.3), Vector3(4.9, 2.1, -6), wall_mat)
+              _box(parent, "BSHU_Wall_EL", Vector3(0.3, 4.2, 4.2), Vector3(8, 2.1, -3.9), wall_mat)
+              _box(parent, "BSHU_Wall_ER", Vector3(0.3, 4.2, 4.2), Vector3(8, 2.1, 3.9), wall_mat)
+              _box(parent, "BSHU_Wall_WL", Vector3(0.3, 4.2, 4.2), Vector3(-8, 2.1, -3.9), wall_mat)
+              _box(parent, "BSHU_Wall_WR", Vector3(0.3, 4.2, 4.2), Vector3(-8, 2.1, 3.9), wall_mat)
+
+              # Пульты с лампами и стрелочными приборами
+              for i in range(5):
+                  var angle: float = (i - 2) * 0.22
+                  var px: float = sin(angle) * 4.4
+                  var pz: float = -cos(angle) * 2.6 + 0.6
+                  var desk := _box(parent, "Console_" + str(i), Vector3(1.8, 1.05, 1.0), Vector3(px, 0.52, pz), desk_mat)
+                  desk.rotation.y = -angle
+                  var panel := _box(parent, "Panel_" + str(i), Vector3(1.8, 1.35, 0.35), Vector3(px * 1.12, 1.75, pz - 0.65), desk_mat)
+                  panel.rotation.y = -angle
+
+                  for li in range(4):
+                      var lcol: StandardMaterial3D = green_mat
+                      if (li + i) % 3 == 0:
+                          lcol = red_mat
+                      elif li % 2 == 0:
+                          lcol = yellow_mat
+                      var lamp_m := _mat(lcol.albedo_color, 0.2, 0.1, lcol.albedo_color, 1.8)
+                      var lamp := _box(parent, "Lamp_%d_%d" % [i, li], Vector3(0.11, 0.08, 0.06), Vector3(px - 0.52 + li * 0.34, 1.15, pz + 0.22), lamp_m, false)
+                      data["blink_lamps"].append({"mesh": lamp.get_child(0), "phase": randf() * TAU})
+
+                  _cyl(parent, "Dial_" + str(i), 0.16, 0.04, Vector3(px * 1.12, 1.9, pz - 0.45), _mat(Color(0.92, 0.90, 0.82), 0.4), Vector3(90, 0, 0))
+                  var needle := _box(parent, "Needle_" + str(i), Vector3(0.02, 0.13, 0.02), Vector3(px * 1.12, 1.9, pz - 0.41), red_mat, false)
+                  data["needles"].append(needle)
+
+              # Органы управления в БЩУ
+              _add_interactable(parent, data, "rods", "Ввести стержни СУЗ (AZ-5)", Vector3(-0.3, 1.18, -1.65), red_mat, "button", 0.18)
+              _add_interactable(parent, data, "cooling", "Открыть клапаны охлаждения", Vector3(1.6, 1.18, -1.45), yellow_mat, "lever", 0.20)
+              _add_interactable(parent, data, "steam", "Сброс давления пара (БРУ-К)", Vector3(-2.1, 1.18, -1.35), steel_mat, "lever", 0.20)
+              _add_interactable(parent, data, "calibrate", "Калибровка приборов (мини-игра)", Vector3(0.0, 1.18, 2.2), green_mat, "button", 0.20)
+              _add_interactable(parent, data, "phone", "Ответить на звонок начальника", Vector3(3.1, 1.18, 1.8), red_mat, "button", 0.18)
+
+              var l_bshu := OmniLight3D.new()
+              l_bshu.position = Vector3(0, 3.6, 0)
+              l_bshu.omni_range = 14.0
+              l_bshu.light_energy = 1.6
+              l_bshu.light_color = Color(0.88, 0.96, 0.85)
+              parent.add_child(l_bshu)
+              data["flicker_lights"].append({"light": l_bshu, "base": 1.6, "phase": 0.4})
+
+              # === 2. Коридор ===
+              _box(parent, "Corr_Floor", Vector3(4.6, 0.2, 12), Vector3(0, -0.1, -12), concrete_mat)
+              _box(parent, "Corr_WL", Vector3(0.3, 4.2, 12), Vector3(-2.3, 2.1, -12), wall_dark)
+              _box(parent, "Corr_WR", Vector3(0.3, 4.2, 12), Vector3(2.3, 2.1, -12), wall_dark)
+              for si in range(6):
+                  _box(parent, "Step_" + str(si), Vector3(4.0, 0.04, 0.45), Vector3(0, 0.02, -8.0 - si * 0.5), steel_mat, false)
+
+              # === 3. Центральный зал реактора ===
+              _box(parent, "RH_Floor", Vector3(20, 0.2, 16), Vector3(0, -0.1, -26), concrete_mat)
+              _box(parent, "RH_WallN", Vector3(20, 8.0, 0.4), Vector3(0, 4.0, -34), concrete_mat)
+              _box(parent, "RH_WallW", Vector3(0.4, 8.0, 16), Vector3(-10, 4.0, -26), concrete_mat)
+              _box(parent, "RH_WallE", Vector3(0.4, 8.0, 16), Vector3(10, 4.0, -26), concrete_mat)
+              _cyl(parent, "ReactorLid", 4.6, 0.55, Vector3(0, 0.28, -26.5), steel_mat)
+              for rx in range(-3, 4):
+                  for rz in range(-3, 4):
+                      if rx * rx + rz * rz <= 10:
+                          var cap_mat: StandardMaterial3D = yellow_mat if (rx + rz) % 2 == 0 else steel_mat
+                          _box(parent, "FuelCap_%d_%d" % [rx, rz], Vector3(0.28, 0.14, 0.28), Vector3(rx * 0.95, 0.62, -26.5 + rz * 0.95), cap_mat, false)
+
+              _add_interactable(parent, data, "bio_valve_1", "Вентиль контура А (радиация!)", Vector3(-6.2, 1.25, -24.5), red_mat, "valve", 0.34)
+              _add_interactable(parent, data, "bio_valve_2", "Вентиль контура Б (радиация!)", Vector3(6.2, 1.25, -24.5), red_mat, "valve", 0.34)
+              _add_interactable(parent, data, "roof_fire", "Локализовать пожар / кабель", Vector3(0, 1.25, -20.5), yellow_mat, "valve", 0.28)
+
+              data["rad_zones"].append({"pos": Vector3(0, 0, -26.5), "radius": 11.5, "intensity": 1.0})
+
+              var l_rh := OmniLight3D.new()
+              l_rh.position = Vector3(0, 5.5, -26.5)
+              l_rh.omni_range = 18.0
+              l_rh.light_energy = 1.9
+              l_rh.light_color = Color(0.58, 0.85, 1.0)
+              parent.add_child(l_rh)
+              data["flicker_lights"].append({"light": l_rh, "base": 1.9, "phase": 1.7})
+
+              # === 4. Машинный зал ===
+              _box(parent, "TH_Floor", Vector3(20, 0.2, 18), Vector3(18, -0.1, 0), concrete_mat)
+              _box(parent, "TH_WallE", Vector3(0.4, 7.0, 18), Vector3(28, 3.5, 0), wall_dark)
+              _box(parent, "TH_WallN", Vector3(20, 7.0, 0.4), Vector3(18, 3.5, -9), wall_dark)
+              _box(parent, "TH_WallS", Vector3(20, 7.0, 0.4), Vector3(18, 3.5, 9), wall_dark)
+              for ti in range(2):
+                  var tz: float = -4.0 + ti * 8.0
+                  _cyl(parent, "Turbine_" + str(ti), 1.8, 10.5, Vector3(19.5, 1.8, tz), turbine_mat, Vector3(0, 0, 90))
+                  _box(parent, "TurbBase_" + str(ti), Vector3(11.5, 0.8, 4.2), Vector3(19.5, 0.4, tz), concrete_mat)
+
+              var l_th := OmniLight3D.new()
+              l_th.position = Vector3(18, 5.0, 0)
+              l_th.omni_range = 20.0
+              l_th.light_energy = 1.4
+              l_th.light_color = Color(1.0, 0.88, 0.72)
+              parent.add_child(l_th)
+              data["flicker_lights"].append({"light": l_th, "base": 1.4, "phase": 3.1})
+
+              # === 5. Насосная ===
+              _box(parent, "PR_Floor", Vector3(14, 0.2, 16), Vector3(-15, -0.1, 0), concrete_mat)
+              _box(parent, "PR_WallW", Vector3(0.4, 5.0, 16), Vector3(-22, 2.5, 0), wall_dark)
+              _box(parent, "PR_WallN", Vector3(14, 5.0, 0.4), Vector3(-15, 2.5, -8), wall_dark)
+              _box(parent, "PR_WallS", Vector3(14, 5.0, 0.4), Vector3(-15, 2.5, 8), wall_dark)
+              for pi in range(3):
+                  var pz2: float = -4.5 + pi * 4.5
+                  _cyl(parent, "Pump_" + str(pi), 0.95, 2.4, Vector3(-17.5, 1.2, pz2), steel_mat)
+                  _cyl(parent, "Pipe_" + str(pi), 0.28, 8.0, Vector3(-13.5, 1.4, pz2), yellow_mat, Vector3(0, 0, 90))
+
+              _add_interactable(parent, data, "emergency_pump", "Запустить аварийные насосы", Vector3(-13.0, 1.25, 0.0), green_mat, "lever", 0.26)
+              _add_interactable(parent, data, "fix_event", "Устранить аварию (насос/кабель)", Vector3(-15.5, 1.25, -4.5), red_mat, "valve", 0.28)
+              data["rad_zones"].append({"pos": Vector3(-17.5, 0, 0), "radius": 6.5, "intensity": 0.45})
+
+              var l_pr := OmniLight3D.new()
+              l_pr.position = Vector3(-15, 3.8, 0)
+              l_pr.omni_range = 15.0
+              l_pr.light_energy = 1.3
+              l_pr.light_color = Color(1.0, 0.72, 0.56)
+              parent.add_child(l_pr)
+              data["flicker_lights"].append({"light": l_pr, "base": 1.3, "phase": 4.4})
+
+              # Пар
+              var steam_spots: Array = [Vector3(0, 1.2, -26.5), Vector3(16.0, 1.4, -3.5), Vector3(-16.0, 1.2, 4.0)]
+              for sp_pos in steam_spots:
+                  var p := CPUParticles3D.new()
+                  p.position = sp_pos
+                  p.amount = 14
+                  p.lifetime = 2.6
+                  p.direction = Vector3(0, 1, 0)
+                  p.spread = 35.0
+                  p.initial_velocity_min = 0.8
+                  p.initial_velocity_max = 1.8
+                  p.gravity = Vector3(0, 0.4, 0)
+                  var pm := SphereMesh.new()
+                  pm.radius = 0.35
+                  pm.height = 0.7
+                  pm.radial_segments = 6
+                  pm.rings = 3
+                  p.mesh = pm
+                  var pmat := _mat(Color(0.88, 0.90, 0.92, 0.35), 1.0)
+                  pmat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+                  p.material_override = pmat
+                  parent.add_child(p)
+                  data["steam_emitters"].append(p)
+
+              return data
+
+          static func _add_interactable(parent: Node3D, data: Dictionary, id: String, label: String, pos: Vector3, mat: StandardMaterial3D, kind: String, radius: float) -> void:
+              var holder := Node3D.new()
+              holder.name = "Interact_" + id
+              holder.position = pos
+              _cyl(holder, "Stand", 0.08, 1.15, Vector3(0, -0.58, 0), _mat(Color(0.24, 0.26, 0.28), 0.7))
+              if kind == "valve":
+                  var wheel := MeshInstance3D.new()
+                  var tm := TorusMesh.new()
+                  tm.inner_radius = radius * 0.65
+                  tm.outer_radius = radius
+                  wheel.mesh = tm
+                  wheel.material_override = mat
+                  wheel.rotation_degrees = Vector3(90, 0, 0)
+                  holder.add_child(wheel)
+              elif kind == "lever":
+                  _box(holder, "Lever", Vector3(0.08, 0.36, 0.08), Vector3(0, 0.14, 0), mat, false)
+              else:
+                  _cyl(holder, "Btn", radius, 0.1, Vector3(0, 0.05, 0), mat)
+              parent.add_child(holder)
+              data["interactables"].append({"id": id, "label": label, "pos": pos, "node": holder, "kind": kind})
+          EOF
+
+          cat << 'EOF' > game/scripts/main.gd
+          extends Node3D
+
+          var state: ReactorState
+          var synth: AudioSynth
+          var world_data: Dictionary
+          var player: CharacterBody3D
+          var cam: Camera3D
+          var fp_hands: Dictionary
+          var fp_action_t: float = 0.0
+          var fp_action_kind: String = ""
+
+          var npcs: Array = []
+          var sim_time: float = 0.0
+          var yaw: float = 0.0
+          var pitch: float = 0.0
+          var is_running: bool = false
+          var nearest_interact: Dictionary = {}
+          var shake_amt: float = 0.0
+
+          # Сенсорное управление
+          var move_vec: Vector2 = Vector2.ZERO
+          var joy_touch_id: int = -1
+          var joy_origin: Vector2 = Vector2.ZERO
+          var look_touch_id: int = -1
+          var joy_base: Panel
+          var joy_knob: Panel
+          var ui_blockers: Array[Control] = []
+
+          # UI
+          var ui_layer: CanvasLayer
+          var lbl_timer: Label
+          var lbl_metrics: Label
+          var lbl_dose: Label
+          var lbl_tasks: Label
+          var lbl_event: Label
+          var lbl_prompt: Label
+          var lbl_log: Label
+          var btn_interact: Button
+          var btn_run: Button
+          var btn_iodine: Button
+          var btn_map: Button
+          var call_panel: PanelContainer
+          var call_text: Label
+          var minigame_panel: PanelContainer
+          var minigame_title: Label
+          var minigame_bar: ProgressBar
+          var minigame_cursor_bar: ProgressBar
+          var minigame_id: String = ""
+          var minigame_progress: float = 0.0
+          var minigame_cursor: float = 0.0
+          var minigame_dir: float = 1.0
+          var ending_panel: PanelContainer
+          var ending_title: Label
+          var ending_body: Label
+          var ending_stats: Label
+          var cutscene_active: bool = false
+          var cutscene_t: float = 0.0
+
+          func _ready() -> void:
+              state = ReactorState.new()
+              add_child(state)
+              synth = AudioSynth.new()
+              add_child(synth)
+
+              world_data = WorldBuilder.build_facility(self)
+              _build_player()
+              _spawn_npcs()
+              _build_ui()
+
+              state.add_log("Смена началась. Стабилизируйте 4-й энергоблок за 30:00!")
+
+          func _place(c: Control, preset: int, x: float, y: float, w: float, h: float) -> void:
+              c.set_anchors_preset(preset)
+              c.offset_left = x
+              c.offset_top = y
+              c.offset_right = x + w
+              c.offset_bottom = y + h
+
+          func _build_player() -> void:
+              player = CharacterBody3D.new()
+              player.position = Vector3(0, 0.0, 3.2)
+              var cs := CollisionShape3D.new()
+              var cap := CapsuleShape3D.new()
+              cap.radius = 0.35
+              cap.height = 1.72
+              cs.shape = cap
+              cs.position = Vector3(0, 0.86, 0)
+              player.add_child(cs)
+              add_child(player)
+
+              cam = Camera3D.new()
+              cam.position = Vector3(0, 1.62, 0)
+              cam.fov = 72.0
+              player.add_child(cam)
+
+              fp_hands = HumanBuilder.create_fp_hands()
+              cam.add_child(fp_hands["root"])
+
+          func _spawn_npcs() -> void:
+              var defs: Array = [
+                  {"role": "operator", "name": "Инженер Акимов", "pos": Vector3(-2.6, 0, 1.2), "h": 1.02, "b": 1.0, "skin": Color(0.91, 0.76, 0.64), "anim": "talk", "zone": "bshu"},
+                  {"role": "operator", "name": "Оператор Топтунов", "pos": Vector3(2.4, 0, 0.6), "h": 0.94, "b": 0.94, "skin": Color(0.93, 0.79, 0.69), "anim": "idle", "zone": "bshu"},
+                  {"role": "chief", "name": "Начальник смены", "pos": Vector3(-0.2, 0, 4.4), "h": 1.05, "b": 1.12, "skin": Color(0.86, 0.70, 0.58), "anim": "talk", "zone": "bshu"},
+                  {"role": "engineer", "name": "Дежурный по турбинам", "pos": Vector3(13.5, 0, 0.5), "h": 1.0, "b": 1.03, "skin": Color(0.80, 0.62, 0.50), "anim": "walk", "zone": "turbine"},
+                  {"role": "hazmat", "name": "Дозиметрист", "pos": Vector3(-4.2, 0, -23.0), "h": 0.98, "b": 1.04, "skin": Color(0.88, 0.73, 0.61), "anim": "walk", "zone": "reactor"},
+                  {"role": "hazmat", "name": "Помощник в насосной", "pos": Vector3(-13.8, 0, 2.2), "h": 0.96, "b": 0.98, "skin": Color(0.75, 0.58, 0.46), "anim": "idle", "zone": "pump"}
+              ]
+              for d in defs:
+                  var rig: Dictionary = HumanBuilder.create_character(d["role"], d["h"], d["b"], d["skin"])
+                  var r: Node3D = rig["root"]
+                  r.position = d["pos"]
+                  add_child(r)
+                  npcs.append({"rig": rig, "def": d, "base_pos": d["pos"], "phase": randf() * TAU, "state": d["anim"]})
+
+          func _build_ui() -> void:
+              ui_layer = CanvasLayer.new()
+              add_child(ui_layer)
+
+              # Верхняя панель
+              var top := PanelContainer.new()
+              ui_layer.add_child(top)
+              _place(top, Control.PRESET_TOP_LEFT, 12, 10, 760, 118)
+              var tv := VBoxContainer.new()
+              top.add_child(tv)
+
+              lbl_timer = Label.new()
+              lbl_timer.add_theme_font_size_override("font_size", 24)
+              lbl_timer.text = "30:00  |  БЩУ-4"
+              tv.add_child(lbl_timer)
+
+              lbl_metrics = Label.new()
+              lbl_metrics.add_theme_font_size_override("font_size", 16)
+              tv.add_child(lbl_metrics)
+
+              lbl_dose = Label.new()
+              lbl_dose.add_theme_font_size_override("font_size", 16)
+              tv.add_child(lbl_dose)
+
+              lbl_event = Label.new()
+              lbl_event.add_theme_font_size_override("font_size", 15)
+              lbl_event.modulate = Color(1.0, 0.45, 0.35)
+              tv.add_child(lbl_event)
+
+              # Список задач и журнал
+              var task_p := PanelContainer.new()
+              ui_layer.add_child(task_p)
+              _place(task_p, Control.PRESET_TOP_RIGHT, -360, 10, 348, 210)
+              var tkv := VBoxContainer.new()
+              task_p.add_child(tkv)
+              lbl_tasks = Label.new()
+              lbl_tasks.add_theme_font_size_override("font_size", 14)
+              tkv.add_child(lbl_tasks)
+              lbl_log = Label.new()
+              lbl_log.add_theme_font_size_override("font_size", 12)
+              lbl_log.modulate = Color(0.82, 0.9, 0.85)
+              lbl_log.autowrap_mode = TextServer.AUTOWRAP_WORD
+              lbl_log.custom_minimum_size = Vector2(325, 0)
+              tkv.add_child(lbl_log)
+
+              # Подсказка взаимодействия
+              lbl_prompt = Label.new()
+              ui_layer.add_child(lbl_prompt)
+              _place(lbl_prompt, Control.PRESET_CENTER, -300, 80, 600, 44)
+              lbl_prompt.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+              lbl_prompt.add_theme_font_size_override("font_size", 20)
+              lbl_prompt.modulate = Color(1.0, 0.92, 0.45)
+
+              # Виртуальный джойстик
+              joy_base = Panel.new()
+              ui_layer.add_child(joy_base)
+              _place(joy_base, Control.PRESET_BOTTOM_LEFT, 38, -210, 165, 165)
+              joy_base.modulate = Color(1, 1, 1, 0.48)
+              joy_base.mouse_filter = Control.MOUSE_FILTER_IGNORE
+
+              joy_knob = Panel.new()
+              joy_knob.position = Vector2(52, 52)
+              joy_knob.size = Vector2(60, 60)
+              joy_knob.mouse_filter = Control.MOUSE_FILTER_IGNORE
+              joy_base.add_child(joy_knob)
+
+              # Кнопки действий
+              btn_interact = Button.new()
+              btn_interact.text = "ДЕЙСТВ."
+              ui_layer.add_child(btn_interact)
+              _place(btn_interact, Control.PRESET_BOTTOM_RIGHT, -175, -185, 150, 74)
+              btn_interact.add_theme_font_size_override("font_size", 22)
+              btn_interact.pressed.connect(_on_interact_pressed)
+
+              btn_run = Button.new()
+              btn_run.text = "БЕГ"
+              btn_run.toggle_mode = true
+              ui_layer.add_child(btn_run)
+              _place(btn_run, Control.PRESET_BOTTOM_RIGHT, -335, -185, 140, 74)
+              btn_run.add_theme_font_size_override("font_size", 22)
+              btn_run.toggled.connect(_on_run_toggled)
+
+              btn_iodine = Button.new()
+              btn_iodine.text = "ЙОД (3)"
+              ui_layer.add_child(btn_iodine)
+              _place(btn_iodine, Control.PRESET_BOTTOM_RIGHT, -335, -96, 140, 68)
+              btn_iodine.add_theme_font_size_override("font_size", 20)
+              btn_iodine.pressed.connect(_on_iodine_pressed)
+
+              btn_map = Button.new()
+              btn_map.text = "БЩУ"
+              ui_layer.add_child(btn_map)
+              _place(btn_map, Control.PRESET_BOTTOM_RIGHT, -175, -96, 150, 68)
+              btn_map.add_theme_font_size_override("font_size", 20)
+              btn_map.pressed.connect(_on_map_pressed)
+
+              ui_blockers = [btn_interact, btn_run, btn_iodine, btn_map]
+
+              # Звонок начальника
+              call_panel = PanelContainer.new()
+              call_panel.visible = false
+              ui_layer.add_child(call_panel)
+              _place(call_panel, Control.PRESET_CENTER, -280, -140, 560, 220)
+              var cv := VBoxContainer.new()
+              call_panel.add_child(cv)
+              call_text = Label.new()
+              call_text.autowrap_mode = TextServer.AUTOWRAP_WORD
+              call_text.custom_minimum_size = Vector2(520, 0)
+              call_text.add_theme_font_size_override("font_size", 19)
+              cv.add_child(call_text)
+              var ch := HBoxContainer.new()
+              cv.add_child(ch)
+              var b_obey := Button.new()
+              b_obey.text = "ПОДЧИНИТЬСЯ"
+              b_obey.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+              b_obey.custom_minimum_size = Vector2(0, 56)
+              b_obey.pressed.connect(_on_order.bind(true))
+              ch.add_child(b_obey)
+              var b_argue := Button.new()
+              b_argue.text = "ВОЗРАЗИТЬ"
+              b_argue.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+              b_argue.custom_minimum_size = Vector2(0, 56)
+              b_argue.pressed.connect(_on_order.bind(false))
+              ch.add_child(b_argue)
+
+              # Мини-игра
+              minigame_panel = PanelContainer.new()
+              minigame_panel.visible = false
+              ui_layer.add_child(minigame_panel)
+              _place(minigame_panel, Control.PRESET_CENTER, -250, -150, 500, 300)
+              var mv := VBoxContainer.new()
+              minigame_panel.add_child(mv)
+              minigame_title = Label.new()
+              minigame_title.add_theme_font_size_override("font_size", 20)
+              minigame_title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+              mv.add_child(minigame_title)
+              var hint := Label.new()
+              hint.text = "Жми, когда бегунок в зоне 38–62%. Нужно 4 попадания."
+              hint.autowrap_mode = TextServer.AUTOWRAP_WORD
+              hint.custom_minimum_size = Vector2(460, 0)
+              hint.add_theme_font_size_override("font_size", 15)
+              mv.add_child(hint)
+              minigame_cursor_bar = ProgressBar.new()
+              minigame_cursor_bar.max_value = 100.0
+              minigame_cursor_bar.show_percentage = false
+              minigame_cursor_bar.custom_minimum_size = Vector2(0, 34)
+              mv.add_child(minigame_cursor_bar)
+              minigame_bar = ProgressBar.new()
+              minigame_bar.max_value = 100.0
+              minigame_bar.custom_minimum_size = Vector2(0, 30)
+              mv.add_child(minigame_bar)
+              var mbtn := Button.new()
+              mbtn.text = "НАЖАТЬ"
+              mbtn.custom_minimum_size = Vector2(0, 70)
+              mbtn.add_theme_font_size_override("font_size", 22)
+              mbtn.pressed.connect(_on_minigame_tap)
+              mv.add_child(mbtn)
+              var mclose := Button.new()
+              mclose.text = "Отойти"
+              mclose.custom_minimum_size = Vector2(0, 46)
+              mclose.pressed.connect(_on_minigame_close)
+              mv.add_child(mclose)
+
+              # Финал
+              ending_panel = PanelContainer.new()
+              ending_panel.visible = false
+              ui_layer.add_child(ending_panel)
+              _place(ending_panel, Control.PRESET_CENTER, -340, -230, 680, 460)
+              var ev := VBoxContainer.new()
+              ending_panel.add_child(ev)
+              ending_title = Label.new()
+              ending_title.add_theme_font_size_override("font_size", 28)
+              ending_title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+              ev.add_child(ending_title)
+              ending_body = Label.new()
+              ending_body.autowrap_mode = TextServer.AUTOWRAP_WORD
+              ending_body.custom_minimum_size = Vector2(640, 0)
+              ending_body.add_theme_font_size_override("font_size", 17)
+              ev.add_child(ending_body)
+              ending_stats = Label.new()
+              ending_stats.autowrap_mode = TextServer.AUTOWRAP_WORD
+              ending_stats.custom_minimum_size = Vector2(640, 0)
+              ending_stats.add_theme_font_size_override("font_size", 15)
+              ev.add_child(ending_stats)
+              var b_retry := Button.new()
+              b_retry.text = "НАЧАТЬ ЗАНОВО"
+              b_retry.custom_minimum_size = Vector2(0, 58)
+              b_retry.pressed.connect(_on_retry)
+              ev.add_child(b_retry)
+
+          func _on_run_toggled(v: bool) -> void:
+              is_running = v
+
+          func _on_map_pressed() -> void:
+              player.position = Vector3(0, 0.0, 3.2)
+              yaw = 0.0
+              synth.play_click(700.0)
+
+          func _on_order(obey: bool) -> void:
+              state.resolve_order(obey)
+              call_panel.visible = false
+              synth.play_click(620.0 if obey else 980.0)
+
+          func _on_retry() -> void:
+              get_tree().reload_current_scene()
+
+          func _release_touches() -> void:
+              joy_touch_id = -1
+              look_touch_id = -1
+              move_vec = Vector2.ZERO
+              if joy_knob != null:
+                  joy_knob.position = Vector2(52, 52)
+
+          func _over_ui(p: Vector2) -> bool:
+              for c in ui_blockers:
+                  if c.get_global_rect().has_point(p):
+                      return true
+              return false
+
+          func _input(event: InputEvent) -> void:
+              var w: float = get_viewport().get_visible_rect().size.x
+              if event is InputEventScreenTouch:
+                  var te := event as InputEventScreenTouch
+                  if te.pressed:
+                      if state.game_over or minigame_panel.visible or call_panel.visible:
+                          return
+                      if _over_ui(te.position):
+                          return
+                      if te.position.x < w * 0.42 and joy_touch_id == -1:
+                          joy_touch_id = te.index
+                          joy_origin = te.position
+                      elif te.position.x >= w * 0.42 and look_touch_id == -1:
+                          look_touch_id = te.index
+                  else:
+                      if te.index == joy_touch_id:
+                          joy_touch_id = -1
+                          move_vec = Vector2.ZERO
+                          joy_knob.position = Vector2(52, 52)
+                      elif te.index == look_touch_id:
+                          look_touch_id = -1
+              elif event is InputEventScreenDrag:
+                  var de := event as InputEventScreenDrag
+                  if de.index == joy_touch_id:
+                      var delta: Vector2 = (de.position - joy_origin).limit_length(58.0)
+                      move_vec = delta / 58.0
+                      joy_knob.position = Vector2(52, 52) + delta
+                  elif de.index == look_touch_id:
+                      yaw -= de.relative.x * 0.0055
+                      pitch = clampf(pitch - de.relative.y * 0.0045, -1.1, 1.1)
+
+          func _physics_process(dt: float) -> void:
+              sim_time += dt
+              if state.game_over:
+                  _process_cutscene(dt)
+                  return
+
+              # Движение
+              player.rotation.y = yaw
+              cam.rotation.x = pitch
+              var speed: float = 5.8 if (is_running and state.fatigue < 0.92) else 3.2
+              var dir: Vector3 = (player.transform.basis * Vector3(move_vec.x, 0, move_vec.y)).normalized()
+              if move_vec.length() < 0.05:
+                  dir = Vector3.ZERO
+              player.velocity.x = dir.x * speed
+              player.velocity.z = dir.z * speed
+              player.velocity.y = 0.0
+              player.move_and_slide()
+              player.position.y = 0.0
+
+              # Радиационная зона
+              var rad_zone: float = 0.0
+              for z in world_data["rad_zones"]:
+                  var zpos: Vector3 = z["pos"]
+                  var zr: float = z["radius"]
+                  var d: float = player.position.distance_to(zpos)
+                  if d < zr:
+                      rad_zone = maxf(rad_zone, (1.0 - d / zr) * float(z["intensity"]))
+
+              state.update_sim(dt, rad_zone, move_vec.length() > 0.1 and is_running)
+
+              # Звук
+              synth.alarm_level = state.alarm_level
+              synth.dose_rate = state.dose_rate
+              synth.steam_level = clampf(state.steam_pressure / 160.0, 0.03, 0.45)
+              synth.phone_ringing = state.supervisor_call_active
+
+              # Тряска камеры
+              shake_amt = maxf(shake_amt, (state.alarm_level - 1) * 0.008 + state.tremor * 0.012)
+              shake_amt = lerpf(shake_amt, 0.0, dt * 3.0)
+              var bob_amp: float = 0.04 if move_vec.length() > 0.1 else 0.012
+              var bob_spd: float = 9.0 if is_running else 2.2
+              cam.position = Vector3(
+                  sin(sim_time * 32.0) * shake_amt,
+                  1.62 + sin(sim_time * bob_spd) * bob_amp + cos(sim_time * 27.0) * shake_amt,
+                  0.0
+              )
+
+              _animate_fp_hands(dt)
+              _animate_world()
+              _animate_npcs()
+              _find_nearest_interactable()
+              _update_minigame(dt)
+              _update_ui()
+
+              if state.game_over:
+                  _start_ending_cutscene()
+
+          func _animate_fp_hands(dt: float) -> void:
+              var l: Node3D = fp_hands["left"]
+              var r: Node3D = fp_hands["right"]
+              var tr_amt: float = state.tremor * 0.008
+              var bob: float = sin(sim_time * 3.0) * 0.012
+              l.position = Vector3(-0.28 + sin(sim_time * 43.0) * tr_amt, -0.26 + bob, -0.45)
+              r.position = Vector3(0.28 + cos(sim_time * 39.0) * tr_amt, -0.26 - bob, -0.45)
+              l.rotation = Vector3.ZERO
+              r.rotation = Vector3.ZERO
+              if fp_action_t > 0.0:
+                  fp_action_t = maxf(0.0, fp_action_t - dt)
+                  var p: float = sin(fp_action_t * PI * 2.0)
+                  if fp_action_kind == "valve":
+                      l.position.z = -0.58
+                      r.position.z = -0.58
+                      l.rotation.z = p * 0.9
+                      r.rotation.z = -p * 0.9
+                  elif fp_action_kind == "lever":
+                      r.position.z = -0.60
+                      r.rotation.x = -0.7 * p
+                  else:
+                      r.position.z = -0.62 - absf(p) * 0.08
+
+          func _animate_world() -> void:
+              var spd: float = 3.0
+              if state.alarm_level == 2:
+                  spd = 7.0
+              elif state.alarm_level == 3:
+                  spd = 14.0
+              for bl in world_data["blink_lamps"]:
+                  var m: MeshInstance3D = bl["mesh"]
+                  var mat: StandardMaterial3D = m.material_override as StandardMaterial3D
+                  var ph: float = bl["phase"]
+                  mat.emission_energy_multiplier = 0.25 if sin(sim_time * spd + ph) < 0.0 else 2.6
+              for fl in world_data["flicker_lights"]:
+                  var lt: OmniLight3D = fl["light"]
+                  var ph2: float = fl["phase"]
+                  var base_e: float = fl["base"]
+                  var flick: float = 1.0 if sin(sim_time * 18.0 + ph2) > -0.78 else 0.42
+                  lt.light_energy = base_e * flick
+              var v: float = clampf((state.core_temp - 200.0) / 800.0, 0.0, 1.0)
+              for n in world_data["needles"]:
+                  var nn: Node3D = n
+                  nn.rotation.z = lerpf(1.2, -1.2, v)
+
+          func _animate_npcs() -> void:
+              for npc in npcs:
+                  var rig: Dictionary = npc["rig"]
+                  var r: Node3D = rig["root"]
+                  var d: Dictionary = npc["def"]
+                  var anim: String = str(npc["state"])
+                  var ph: float = npc["phase"]
+                  if state.alarm_level == 3 and d["zone"] != "bshu":
+                      anim = "panic"
+                  if d["zone"] == "reactor" and state.core_temp > 700.0:
+                      anim = "fall"
+                  if anim == "walk":
+                      var bp: Vector3 = npc["base_pos"]
+                      r.position = bp + Vector3(sin(sim_time * 0.45 + ph) * 2.2, 0, cos(sim_time * 0.45 + ph) * 1.4)
+                      r.rotation.y = sim_time * 0.45 + ph
+                  HumanBuilder.animate_character(rig, anim, sim_time + ph)
+
+          func _find_nearest_interactable() -> void:
+              nearest_interact = {}
+              var best: float = 3.2
+              for it in world_data["interactables"]:
+                  var ipos: Vector3 = it["pos"]
+                  var d: float = player.position.distance_to(ipos)
+                  if d < best:
+                      best = d
+                      nearest_interact = it
+              if nearest_interact.is_empty():
+                  lbl_prompt.text = ""
+                  btn_interact.disabled = true
+              else:
+                  lbl_prompt.text = "[ДЕЙСТВ.] " + str(nearest_interact["label"])
+                  btn_interact.disabled = false
+
+          func _on_interact_pressed() -> void:
+              if nearest_interact.is_empty() or state.game_over:
+                  return
+              var id: String = nearest_interact["id"]
+              fp_action_kind = nearest_interact["kind"]
+              fp_action_t = 0.65
+              if fp_action_kind == "valve":
+                  synth.play_valve()
+              else:
+                  synth.play_click(920.0)
+              if OS.has_feature("mobile"):
+                  Input.vibrate_handheld(45)
+
+              match id:
+                  "rods":
+                      state.rods_inserted = minf(1.0, state.rods_inserted + 0.25)
+                      state.add_log("Стержни СУЗ введены (%d%%)" % int(state.rods_inserted * 100))
+                  "cooling":
+                      state.cooling_valve_open = minf(1.0, state.cooling_valve_open + 0.30)
+                      state.add_log("Клапаны охлаждения открыты (%d%%)" % int(state.cooling_valve_open * 100))
+                  "steam":
+                      state.steam_dump_open = minf(1.0, state.steam_dump_open + 0.30)
+                      state.add_log("Сброс пара БРУ-К (%d%%)" % int(state.steam_dump_open * 100))
+                  "emergency_pump":
+                      state.emergency_pump_on = true
+                      state.add_log("Аварийные питательные насосы ЗАПУЩЕНЫ!")
+                  "bio_valve_1":
+                      if state.bio_valve_1:
+                          state.add_log("Вентиль контура А уже открыт.")
+                      else:
+                          _open_minigame("bio_valve_1", "Вентиль контура А — крутите!")
+                  "bio_valve_2":
+                      if state.bio_valve_2:
+                          state.add_log("Вентиль контура Б уже открыт.")
+                      else:
+                          _open_minigame("bio_valve_2", "Вентиль контура Б — крутите!")
+                  "calibrate":
+                      if state.calibration_done:
+                          state.add_log("Приборы уже откалиброваны.")
+                      else:
+                          _open_minigame("calibrate", "Калибровка нейтронных датчиков")
+                  "phone":
+                      if state.supervisor_call_active:
+                          call_text.text = state.current_order_text
+                          call_panel.visible = true
+                          _release_touches()
+                      else:
+                          state.add_log("Связь с начальником смены: линия свободна.")
+                  "roof_fire", "fix_event":
+                      if state.active_event != "":
+                          state.events_resolved += 1
+                          state.add_log("Авария локализована: " + state.active_event)
+                          state.active_event = ""
+                      else:
+                          state.add_log("Узел исправен, замечаний нет.")
+
+          func _on_iodine_pressed() -> void:
+              if state.use_iodine():
+                  synth.play_click(1150.0)
+              btn_iodine.text = "ЙОД (%d)" % state.iodine_pills
+
+          func _open_minigame(id: String, title: String) -> void:
+              minigame_id = id
+              minigame_title.text = title
+              minigame_progress = 0.0
+              minigame_cursor = 0.0
+              minigame_dir = 1.0
+              minigame_bar.value = 0.0
+              minigame_panel.visible = true
+              _release_touches()
+
+          func _on_minigame_close() -> void:
+              minigame_panel.visible = false
+
+          func _update_minigame(dt: float) -> void:
+              if not minigame_panel.visible:
+                  return
+              minigame_cursor += dt * (1.2 + state.tremor * 0.8) * minigame_dir
+              if minigame_cursor > 1.0:
+                  minigame_cursor = 1.0
+                  minigame_dir = -1.0
+              elif minigame_cursor < 0.0:
+                  minigame_cursor = 0.0
+                  minigame_dir = 1.0
+              minigame_cursor_bar.value = minigame_cursor * 100.0
+
+          func _on_minigame_tap() -> void:
+              if minigame_cursor >= 0.38 and minigame_cursor <= 0.62:
+                  synth.play_valve()
+                  minigame_progress += 25.0
+              else:
+                  synth.play_click(300.0)
+                  minigame_progress = maxf(0.0, minigame_progress - 12.0)
+                  state.stress = minf(1.0, state.stress + 0.03)
+              minigame_bar.value = minigame_progress
+              if minigame_progress >= 100.0:
+                  minigame_panel.visible = false
+                  if minigame_id == "bio_valve_1":
+                      state.bio_valve_1 = true
+                      state.valves_turned += 1
+                      state.add_log("Вентиль контура А полностью открыт!")
+                  elif minigame_id == "bio_valve_2":
+                      state.bio_valve_2 = true
+                      state.valves_turned += 1
+                      state.add_log("Вентиль контура Б полностью открыт!")
+                  elif minigame_id == "calibrate":
+                      state.calibration_done = true
+                      state.add_log("Приборы БЩУ-4 откалиброваны!")
+
+          func _update_ui() -> void:
+              var m: int = floori(state.time_left / 60.0)
+              var s: int = int(state.time_left) % 60
+              lbl_timer.text = "%02d:%02d  |  ТРЕВОГА %d  |  БЩУ-4" % [m, s, state.alarm_level]
+              lbl_metrics.text = "МОЩН: %d МВт | ТЕМП: %d°C | ДАВЛ: %d атм | ВОДА: %d%% | КСЕНОН: %d%%" % [
+                  int(state.power_mw), int(state.core_temp), int(state.steam_pressure), int(state.water_level * 100), int(state.xenon_poison * 100)
+              ]
+              var iodine_txt: String = "нет"
+              if state.iodine_active_time > 0.0:
+                  iodine_txt = "%dс" % int(state.iodine_active_time)
+              lbl_dose.text = "ДОЗА: %.2f Зв (%.3f/с) | УСТАЛ: %d%% | СТРЕСС: %d%% | ЙОД: %s" % [
+                  state.rad_dose, state.dose_rate, int(state.fatigue * 100), int(state.stress * 100), iodine_txt
+              ]
+              if state.supervisor_call_active:
+                  lbl_event.text = "ЗВОНОК НАЧАЛЬНИКА СМЕНЫ! Подойдите к телефону в БЩУ-4."
+              elif state.active_event != "":
+                  var ename: String = "Обрыв кабеля"
+                  if state.active_event == "pump_fail":
+                      ename = "Отказ насоса"
+                  elif state.active_event == "roof_fire":
+                      ename = "Пожар на крыше"
+                  lbl_event.text = "СЛУЧАЙНОЕ СОБЫТИЕ: %s (%dс)" % [ename, int(state.event_timer)]
+              else:
+                  lbl_event.text = ""
+
+              var t: Dictionary = state.tasks_done
+              lbl_tasks.text = "ЗАДАЧИ (%d/6):\n%s Стержни СУЗ (%d%%)\n%s Клапаны охлаждения (%d%%)\n%s Аварийные насосы\n%s Сброс пара (<82 атм)\n%s Задвижки в реакт. зале\n%s Калибровка приборов" % [
+                  state.completed_task_count(),
+                  "[X]" if t["rods"] else "[ ]", int(state.rods_inserted * 100),
+                  "[X]" if t["cooling"] else "[ ]", int(state.cooling_valve_open * 100),
+                  "[X]" if t["pumps"] else "[ ]",
+                  "[X]" if t["steam"] else "[ ]",
+                  "[X]" if t["valves"] else "[ ]",
+                  "[X]" if t["calibrate"] else "[ ]"
+              ]
+              lbl_log.text = "\n".join(state.event_log)
+              btn_iodine.text = "ЙОД (%d)" % state.iodine_pills
+
+          func _start_ending_cutscene() -> void:
+              cutscene_active = true
+              cutscene_t = 0.0
+              _release_touches()
+              call_panel.visible = false
+              minigame_panel.visible = false
+              fp_hands["root"].visible = false
+              cam.top_level = true
+              if state.ending_id == "explosion":
+                  synth.play_explosion()
+              ending_title.text = state.ending_title
+              ending_body.text = state.ending_desc + "\n\nВ память о ликвидаторах аварии на Чернобыльской АЭС (26 апреля 1986 года), чьё мужество защитило мир от ещё большей катастрофы."
+              ending_stats.text = "СТАТИСТИКА СМЕНЫ:\nОстаток времени: %02d:%02d  |  Задачи: %d/6  |  Доза: %.2f Зв\nПиковый фон: %.3f Зв/с  |  Вентили вручную: %d  |  Устранено событий: %d\nОшибок оператора: %d  |  Приказы (подч./спорил): %d / %d  |  Верных решений: %d" % [
+                  floori(state.time_left / 60.0), int(state.time_left) % 60,
+                  state.completed_task_count(),
+                  state.rad_dose,
+                  state.max_dose_rate,
+                  state.valves_turned,
+                  state.events_resolved,
+                  state.operator_errors,
+                  state.orders_obeyed,
+                  state.orders_argued,
+                  state.correct_decisions
+              ]
+              ending_panel.visible = true
+
+          func _process_cutscene(dt: float) -> void:
+              if not cutscene_active:
+                  return
+              cutscene_t += dt
+              cam.global_position = Vector3(sin(cutscene_t * 0.25) * 14.0, 6.5 + cutscene_t * 0.4, -14.0 + cos(cutscene_t * 0.25) * 12.0)
+              cam.look_at(Vector3(0, 1.0, -26.5), Vector3.UP)
+          EOF
+
+      - name: Export Android APK
+        run: |
+          "$HOME/.local/bin/godot" --headless --path game --import || true
+          "$HOME/.local/bin/godot" --headless --path game --import || true
+          "$HOME/.local/bin/godot" --headless --path game --export-debug "Android" "$GITHUB_WORKSPACE/build/Unit4.apk"
+          ls -lh build/Unit4.apk
+
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: chernobyl-bshu4-android-apk
+          path: build/Unit4.apk
+          if-no-files-found: error
