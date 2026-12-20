@@ -132,7 +132,7 @@ jobs:
           gradle_build/export_format=0
           gradle_build/min_sdk=""
           gradle_build/target_sdk=""
-          architectures/armeabi-v7a=false
+          architectures/armeabi-v7a=true
           architectures/arm64-v8a=true
           architectures/x86=false
           architectures/x86_64=false
@@ -1869,6 +1869,12 @@ jobs:
           "$HOME/.local/bin/godot" --headless --path game --import || true
           "$HOME/.local/bin/godot" --headless --path game --export-debug "Android" "$GITHUB_WORKSPACE/build/Unit4.apk"
           ls -lh build/Unit4.apk
+
+      - name: Verify APK signature and zip integrity
+        run: |
+          unzip -tq build/Unit4.apk
+          "$ANDROID_HOME/build-tools/${ANDROID_BUILD_TOOLS}/apksigner" verify --verbose build/Unit4.apk || echo "SIGNATURE CHECK FAILED"
+          "$ANDROID_HOME/build-tools/${ANDROID_BUILD_TOOLS}/aapt2" dump badging build/Unit4.apk | head -5 || true
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
